@@ -4,8 +4,8 @@
 -- To clear messages and to put messages content in the buffer: ":messages clear", ":mes clear", ":put =execute('messages')"
 -- To re-source the config, ":source {path to config or % from init.lua}"
 -- To run some lua code visually select the code then do, ":source"
--- To see installed plugins, save to update plugins, ":lua vim.pack.update()"
--- To remove installed plugin, ":lua vim.pack.del({'<plugin_name>'})"
+-- To see installed plugins, save to update plugins, ":packupdate"
+-- To remove installed plugin, ":packdel <plugin_name>"
 -- To see LSP status, ":checkhealth vim.lsp"
 -- To restart LSP, ":lsp restart"
 -- To stop LSP, ":lsp stop"
@@ -58,6 +58,18 @@
 -- To set, unset, and view setting for fixing eol on save: ":set nofixeol", ":set fixeol", ":set nofixeol?", ":set fixeol?"
 -- To select a treesitter node, and expand/shift selection by repeating the command ending: "van", "vin", "v[n", "v]n", "an", "in", "[n", "]n"
 -- To update treesitter parsers: ":TSUpdate"
+-- To use multi-cursors:
+-- - Q: place cursor
+-- - c-l: clear cursors
+-- - gQ: restore cursors
+-- - q=: toggle follow mode
+-- - ]C [C: cycle through cursors
+-- - zq{motion} zq*: place cursors
+-- completion commands:
+-- - "<C-x> <C-o>": omni complete (includes lsp)
+-- - "<C-x> <C-n>" or "<C-x> <C-p>": buffer words completion
+-- - "<C-x> <C-l>": buffer line completion
+-- - "<C-x> <C-f>": file path completion
 -- Imporant registers:
 -- - /: last search
 -- - ": last yank/delete/cut
@@ -92,7 +104,7 @@ vim.opt.hlsearch = true
 vim.opt.termguicolors = true
 vim.opt.updatetime = 80
 
-vim.opt.completeopt = 'menu,menuone,preview'
+vim.opt.completeopt = 'menu,menuone,noselect,popup,fuzzy'
 
 vim.opt.mouse = ''
 
@@ -113,8 +125,7 @@ vim.pack.add({
     { src='https://github.com/folke/lazydev.nvim' },
     { src='https://github.com/neovim/nvim-lspconfig' },
     { src='https://github.com/lopi-py/luau-lsp.nvim' },
-    { src='https://github.com/saghen/blink.lib' },
-    { src='https://github.com/saghen/blink.cmp' },
+    { src='https://github.com/folke/flash.nvim' },
 })
 
 
@@ -122,7 +133,12 @@ vim.pack.add({
 
 
 local gruvbox = require("gruvbox")
-gruvbox.setup()
+gruvbox.setup({
+    overrides = {
+        PmenuMatch = { fg = gruvbox.palette.bright_orange },
+        PmenuKind = { fg = gruvbox.palette.bright_purple },
+    },
+})
 vim.cmd("colorscheme gruvbox")
 
 
@@ -195,6 +211,18 @@ vim.keymap.set('n', '<leader>sh', pickers.markdown_toc, {})
 
 
 
+local flash = require('flash')
+flash.setup({
+    highlight = { backdrop = false },
+    modes = { char = { enabled = false } },
+    prompt = { prefix = { { "> ", "FlashPromptIcon" } } },
+})
+vim.keymap.set({ 'n', 'x', 'o' }, 's', flash.jump, {})
+
+
+
+
+
 local ts = require('nvim-treesitter')
 ts.install({
     "c",
@@ -229,7 +257,6 @@ lazydev.setup({
 })
 
 local luau_lsp = require('luau-lsp')
-local blink_cmp = require('blink.cmp')
 
 vim.api.nvim_create_autocmd("LspAttach", {
     callback = function(args)
@@ -238,6 +265,10 @@ vim.api.nvim_create_autocmd("LspAttach", {
         vim.keymap.set('n', '<leader>le', function () snacks.picker.diagnostics() end, { buffer = bufnr, remap = false })
         vim.keymap.set('n', '<leader>lf', vim.diagnostic.open_float, { buffer = bufnr, remap = false })
         vim.keymap.set('n', '<leader>lg', ':LuauLsp regenerate_sourcemap<CR>', { buffer = bufnr, remap = false})
+        local client = vim.lsp.get_client_by_id(args.data.client_id)
+        if client and client:supports_method('textDocument/completion') then
+            vim.lsp.completion.enable(true, client.id, bufnr, { autotrigger = true })
+        end
     end,
     -- To show hover: K
     -- To show signature help: ctrl-s
@@ -253,40 +284,32 @@ vim.diagnostic.config({
     virtual_text = true,
 })
 
-local capabilities = blink_cmp.get_lsp_capabilities()
-
 vim.lsp.config('ts_ls', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('ts_ls')
 
 vim.lsp.config('gopls', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('gopls')
 
 vim.lsp.config('pyright', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('pyright')
 
 vim.lsp.config('lua_ls', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('lua_ls')
 
 vim.lsp.config('rust_analyzer', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('rust_analyzer')
 
 vim.lsp.config('clangd', {
-    capabilities = capabilities,
     settings = {},
 })
 vim.lsp.enable('clangd')
@@ -307,32 +330,6 @@ luau_lsp.config({
                 },
             },
         },
-    },
-})
-
-blink_cmp.setup({
-    keymap = {
-        preset = 'default'
-    },
-    appearance = {
-        nerd_font_variant = 'mono'
-    },
-    completion = {
-        documentation = {
-            auto_show = true,
-            auto_show_delay_ms = 0,
-        },
-        menu = {
-            draw = {
-                columns = { { "label", "label_description", gap = 1 }, { "kind" } },
-            },
-        },
-    },
-    sources = {
-        default = { 'lsp', 'path', 'snippets', 'buffer' },
-    },
-    fuzzy = {
-        implementation = "lua",
     },
 })
 
