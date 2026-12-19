@@ -19,6 +19,7 @@
 -- To run lua code, ":lua print('what')"
 -- To run a lua file, ":luafile {path to lua file}"
 -- To refresh the buffer, ":e!"
+-- To go to alternative buffer, "<C-6>"
 -- To move window to new tab, "<C-w>T"
 -- To use terminal: ":term", "i", "<C-\><C-n>"
 -- To use quickfix list: ":copen", ":cclose", ":cnext", ":cprev", "[q", "]q"
@@ -137,6 +138,7 @@ gruvbox.setup({
     overrides = {
         PmenuMatch = { fg = gruvbox.palette.bright_orange },
         PmenuKind = { fg = gruvbox.palette.bright_purple },
+        FlashLabel = { fg = gruvbox.palette.dark0, bg = gruvbox.palette.bright_aqua },
     },
 })
 vim.cmd("colorscheme gruvbox")
@@ -198,6 +200,46 @@ snacks.setup({
                 Hint  = "H ",
                 Info  = "I ",
             },
+            kinds = {
+                Array         = "Array",
+                Boolean       = "Boolean",
+                Class         = "Class",
+                Color         = "Color",
+                Control       = "Control",
+                Collapsed     = "Collapsed",
+                Constant      = "Constant",
+                Constructor   = "Constructor",
+                Copilot       = "Copilot",
+                Enum          = "Enum",
+                EnumMember    = "EnumMember",
+                Event         = "Event",
+                Field         = "Field",
+                File          = "File",
+                Folder        = "Folder",
+                Function      = "Function",
+                Interface     = "Interface",
+                Key           = "Key",
+                Keyword       = "Keyword",
+                Method        = "Method",
+                Module        = "Module",
+                Namespace     = "Namespace",
+                Null          = "Null",
+                Number        = "Number",
+                Object        = "Object",
+                Operator      = "Operator",
+                Package       = "Package",
+                Property      = "Property",
+                Reference     = "Reference",
+                Snippet       = "Snippet",
+                String        = "String",
+                Struct        = "Struct",
+                Text          = "Text",
+                TypeParameter = "TypeParameter",
+                Unit          = "Unit",
+                Unknown       = "Unknown",
+                Value         = "Value",
+                Variable      = "Variable",
+            },
         },
     },
 })
@@ -205,7 +247,11 @@ snacks.setup({
 vim.keymap.set('n', '<leader>sf', function () snacks.picker.files({ hidden = true }) end, {})
 vim.keymap.set('n', '<leader>sg', function () snacks.picker.grep() end, {})
 vim.keymap.set('n', '<leader>sd', pickers.git_diff, {})
-vim.keymap.set('n', '<leader>sh', pickers.markdown_toc, {})
+vim.keymap.set('n', '<leader>sh', pickers.toc, {})
+vim.keymap.set('n', '<leader>sb', pickers.buffers, {})
+vim.keymap.set('n', '<leader>st', pickers.terminals, {})
+vim.keymap.set('n', '<leader>sn', pickers.nvim_instances, {})
+vim.keymap.set('n', '<leader>sp', pickers.nvim_projects, {})
 
 
 
@@ -338,5 +384,11 @@ luau_lsp.config({
 
 
 local git = require('logan.git')
-vim.keymap.set('n', '<leader>g', git.open_provider, {})
+vim.api.nvim_create_user_command('GitOpen', git.open_provider)
+
+local terminal = require('logan.terminal')
+vim.api.nvim_create_user_command('TermName', terminal.name, { nargs = '*' })
+vim.api.nvim_create_autocmd('ExitPre', { callback = terminal.guard_exit })
+vim.api.nvim_create_autocmd('TermRequest', { callback = terminal.notify })
+vim.api.nvim_create_autocmd('BufEnter', { callback = terminal.seen })
 

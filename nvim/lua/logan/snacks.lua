@@ -1,25 +1,104 @@
 local snacks = require('snacks')
+local servers = require('logan.servers')
 
-local function snacks_markdown_toc()
-    local buf = vim.api.nvim_get_current_buf()
-    local cursor_line = vim.fn.line('.')
-    -- default csv syntax column colors (wraps around)
-    local column_hl = {
-        -- uncolored
-        false,
-        "Statement",
-        "Constant",
-        "Type",
-        "PreProc",
-        "Identifier",
-        "Special",
-        "String",
-        "Comment",
+-- default csv syntax column colors (wraps around)
+local column_hl = {
+    -- uncolored
+    false,
+    "Statement",
+    "Constant",
+    "Type",
+    "PreProc",
+    "Identifier",
+    "Special",
+    "String",
+    "Comment",
+}
+
+local function toc_item(buf, label, segments, pos)
+    local parts = {}
+    for _, seg in ipairs(segments) do
+        parts[#parts + 1] = seg.text
+    end
+    return {
+        buf = buf,
+        text = label .. " " .. table.concat(parts, " "),
+        label = label,
+        segments = segments,
+        pos = pos,
     }
+end
+
+local function markdown_headings(buf)
+    local items = {}
+    local stack = {}
+    local ok, parser = pcall(vim.treesitter.get_parser, buf, "markdown")
+    if not ok or not parser then
+        return items
+    end
+    local root = parser:parse()[1]:root()
+    local query = vim.treesitter.query.parse("markdown", "[(atx_heading) (setext_heading)] @heading")
+    for _, node in query:iter_captures(root, buf) do
+        local level, text
+        for child in node:iter_children() do
+            local type = child:type()
+            local marker = type:match("^atx_h(%d)_marker$") or type:match("^setext_h(%d)_underline$")
+            if marker then
+                level = tonumber(marker)
+            elseif type == "inline" or type == "paragraph" then
+                text = vim.treesitter.get_node_text(child, buf)
+            end
+        end
+        if text then
+            text = vim.trim(text:gsub("%s*\n%s*", " "):gsub("%s+#+$", ""))
+        end
+        if level and text and text ~= "" then
+            while #stack > 0 and stack[#stack].level >= level do
+                table.remove(stack)
+            end
+            local segments = {}
+            for _, h in ipairs(stack) do
+                segments[#segments + 1] = { text = h.text, level = h.level }
+            end
+            segments[#segments + 1] = { text = text, level = level }
+            local row = node:range()
+            items[#items + 1] = toc_item(buf, tostring(level), segments, { row + 1, 0 })
+            stack[#stack + 1] = { level = level, text = text }
+        end
+    end
+    return items
+end
+
+local function scroll_to_cursor(picker, cursor_line)
+    ---@type snacks.picker.Item|nil
+    local closest_item = nil
+    for _, item in ipairs(picker:items()) do
+        if item.pos[1] <= cursor_line then
+            if not closest_item or item.pos[1] > closest_item.pos[1] then
+                closest_item = item
+            end
+        end
+    end
+    if not closest_item then
+        closest_item = picker:items()[1]
+    end
+    if closest_item then
+        local row = picker.list:idx2row(closest_item.idx)
+        picker.list:view(row)
+        snacks.picker.actions.list_scroll_center(picker)
+    end
+end
+
+local function show_headings(items, cursor_line)
+    local label_width = 0
+    for _, item in ipairs(items) do
+        label_width = math.max(label_width, #item.label)
+    end
     snacks.picker({
         title = "Headings",
+        items = items,
         format = function (item)
-            local ret = { { item.segments[#item.segments].level .. " ", "Comment" } }
+            local ret = { { snacks.picker.util.align(item.label, label_width) .. " ", "Comment" } }
             for i, seg in ipairs(item.segments) do
                 if i > 1 then
                     ret[#ret + 1] = { " " }
@@ -34,61 +113,18 @@ local function snacks_markdown_toc()
             return ret
         end,
         on_show = function (picker)
-            ---@type snacks.picker.Item|nil
-            local closest_item = nil
-            for _, item in ipairs(picker:items()) do
-                if item.pos[1] <= cursor_line then
-                    if not closest_item or item.pos[1] > closest_item.pos[1] then
-                        closest_item = item
-                    end
-                end
-            end
-            if not closest_item then
-                closest_item = picker:items()[1]
-            end
-            if closest_item then
-                local row = picker.list:idx2row(closest_item.idx)
-                picker.list:view(row)
-                snacks.picker.actions.list_scroll_center(picker)
-            end
-        end,
-        finder = function ()
-            local items = {}
-            local stack = {}
-            local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-            local in_fence = false
-            for l, line in ipairs(lines) do
-                if line:match("^%s*```") then
-                    in_fence = not in_fence
-                elseif not in_fence then
-                    local hashes, text = line:match("^(#+)%s+(.+)$")
-                    if hashes and #hashes <= 6 then
-                        local level = #hashes
-                        while #stack > 0 and stack[#stack].level >= level do
-                            table.remove(stack)
-                        end
-                        local segments = {}
-                        for _, h in ipairs(stack) do
-                            segments[#segments + 1] = { text = h.text, level = h.level }
-                        end
-                        segments[#segments + 1] = { text = text, level = level }
-                        local parts = {}
-                        for _, seg in ipairs(segments) do
-                            parts[#parts + 1] = seg.text
-                        end
-                        items[#items + 1] = {
-                            buf = buf,
-                            text = level .. " " .. table.concat(parts, " "),
-                            segments = segments,
-                            pos = { l, 0 },
-                        }
-                        stack[#stack + 1] = { level = level, text = text }
-                    end
-                end
-            end
-            return items
+            scroll_to_cursor(picker, cursor_line)
         end,
     })
+end
+
+local function snacks_toc()
+    local buf = vim.api.nvim_get_current_buf()
+    if vim.bo[buf].filetype == "markdown" then
+        show_headings(markdown_headings(buf), vim.fn.line('.'))
+        return
+    end
+    snacks.picker.lsp_symbols()
 end
 
 ---@param root string
@@ -248,6 +284,14 @@ local function split_word_hunks(output, hunks)
     return result
 end
 
+-- file order: existing files alphabetically, then new (untracked or added) files alphabetically
+---@param a { file: string, new?: boolean }
+---@param b { file: string, new?: boolean }
+local function file_before(a, b)
+    if (a.new or false) ~= (b.new or false) then return not a.new end
+    return a.file < b.file
+end
+
 ---@param root string
 local function git_diff_items(root)
     local jobs = {}
@@ -257,6 +301,7 @@ local function git_diff_items(root)
             untracked = untracked,
             diff = git_diff_job(root, args),
             word = git_diff_job(root, vim.list_extend({ "--word-diff" }, args)),
+            char = git_diff_job(root, vim.list_extend({ "--word-diff", "--word-diff-regex=." }, args)),
         }
     end
     add_job({}, false, false)
@@ -269,6 +314,7 @@ local function git_diff_items(root)
     for _, job in ipairs(jobs) do
         local hunks = parse_hunks(job.diff:wait().stdout or "")
         local words = split_word_hunks(job.word:wait().stdout or "", hunks)
+        local chars = split_word_hunks(job.char:wait().stdout or "", hunks)
         for i, h in ipairs(hunks) do
             local new_start, new_count = h.lines[1]:match("^@@ %-%d+,?%d* %+(%d+),?(%d*) @@")
             new_start, new_count = tonumber(new_start) or 1, tonumber(new_count) or 1
@@ -292,18 +338,20 @@ local function git_diff_items(root)
                 cwd = root,
                 staged = job.staged,
                 untracked = job.untracked,
+                new = job.untracked or vim.list_contains(h.plain_header, "--- /dev/null"),
                 pos = { math.max(math.min(line_nr, last), 1), 0 },
                 hunk_range = { math.max(new_start, 1), last },
                 first_line = vim.trim(first),
                 change = change,
                 diff_lines = vim.list_extend(vim.deepcopy(h.header), h.colored),
                 word_lines = words[i],
+                char_lines = chars[i],
                 patch = table.concat(plain_lines, "\n") .. "\n",
             }
         end
     end
     table.sort(items, function(a, b)
-        if a.file ~= b.file then return a.file < b.file end
+        if a.file ~= b.file then return file_before(a, b) end
         if a.hunk_range[1] ~= b.hunk_range[1] then return a.hunk_range[1] < b.hunk_range[1] end
         return not a.staged and b.staged
     end)
@@ -342,17 +390,52 @@ local function snacks_git_diff()
         vim.notify("git diff: not in a git repository", vim.log.levels.WARN)
         return
     end
-    local items = git_diff_items(root)
-    if #items == 0 then
+    local all = git_diff_items(root)
+    if #all == 0 then
         vim.notify("git diff: no changes", vim.log.levels.INFO)
         return
     end
     local current_file = vim.api.nvim_buf_get_name(0)
     local cursor_line = vim.fn.line(".")
-    local word_diff = false
+    local diff_modes = { "diff_lines", "word_lines", "char_lines" } -- normal, --word-diff, --word-diff-regex=.
+    local diff_mode = 1
+    local show_staged = false
+    local saved = {} -- cursor position per view: saved[show_staged] = { file, new, line }
+    local function view_items(items)
+        return vim.tbl_filter(function(item) return item.staged == show_staged end, items)
+    end
+    local function item_pos(item)
+        return { file = item.file, new = item.new, line = item.hunk_range[1] }
+    end
+    -- same file: hunk at/after/before the line; otherwise the first hunk of a later file, else the last hunk
+    local function select_pos(picker, pos)
+        if select_hunk(picker, pos.line, function(item) return item.file == pos.file end) then return end
+        local items = picker:items()
+        local target = items[#items]
+        for _, item in ipairs(items) do
+            if file_before(pos, item) then
+                target = item
+                break
+            end
+        end
+        if target then
+            picker.list:view(picker.list:idx2row(target.idx))
+            snacks.picker.actions.list_scroll_center(picker)
+        end
+    end
+    local function refresh(picker, pos)
+        picker.list:set_selected()
+        picker.opts.items = view_items(git_diff_items(root))
+        picker:find({
+            on_done = function()
+                if pos then select_pos(picker, pos) end
+            end,
+        })
+    end
     snacks.picker({
         title = "Git Diff",
-        items = items,
+        items = view_items(all),
+        show_empty = true,
         format = function(item, picker)
             local status_hl = item.staged and "SnacksPickerGitStatusStaged"
                 or item.untracked and "SnacksPickerGitStatusUntracked"
@@ -364,11 +447,11 @@ local function snacks_git_diff()
             return ret
         end,
         preview = function(ctx)
-            show_ansi(ctx, word_diff and ctx.item.word_lines or ctx.item.diff_lines)
+            show_ansi(ctx, ctx.item[diff_modes[diff_mode]] or ctx.item.diff_lines)
         end,
         actions = {
-            toggle_word_diff = function(picker)
-                word_diff = not word_diff
+            cycle_diff_mode = function(picker)
+                diff_mode = diff_mode % #diff_modes + 1
                 picker.preview:show(picker, { force = true })
             end,
             toggle_staged = function(picker)
@@ -382,27 +465,21 @@ local function snacks_git_diff()
                         vim.notify("git apply: " .. vim.trim(result.stderr), vim.log.levels.ERROR)
                     end
                 end
-                local target = selected[1]
-                picker.list:set_selected()
-                picker.opts.items = git_diff_items(root)
-                picker:find({
-                    on_done = function()
-                        local line = target.hunk_range[1]
-                        local moved = select_hunk(picker, line, function(item)
-                            return item.file == target.file and item.staged ~= target.staged
-                        end)
-                        if not moved then
-                            select_hunk(picker, line, function(item) return item.file == target.file end)
-                        end
-                    end,
-                })
+                refresh(picker, item_pos(selected[1]))
+            end,
+            toggle_view = function(picker)
+                local item = picker:current()
+                if item then saved[show_staged] = item_pos(item) end
+                show_staged = not show_staged
+                refresh(picker, saved[show_staged] or saved[not show_staged])
             end,
         },
         win = {
             input = {
                 keys = {
-                    ["<a-e>"] = { "toggle_word_diff", mode = { "i", "n" } },
-                    ["<a-s>"] = { "toggle_staged", mode = { "i", "n" } },
+                    ["<c-e>"] = { "cycle_diff_mode", mode = { "i", "n" } },
+                    ["<c-y>"] = { "toggle_staged", mode = { "i", "n" } },
+                    ["<c-x>"] = { "toggle_view", mode = { "i", "n" } },
                 },
             },
             preview = {
@@ -417,7 +494,236 @@ local function snacks_git_diff()
     })
 end
 
+-- Last non-blank line of a buffer (terminals pad the screen with empty lines).
+---@param buf integer
+local function last_line(buf)
+    local last = vim.api.nvim_buf_line_count(buf)
+    for l = last, 1, -1 do
+        if vim.api.nvim_buf_get_lines(buf, l - 1, l, false)[1]:find("%S") then
+            return l
+        end
+    end
+    return last
+end
+
+-- Alphabetical by text; items with the same text keep a fixed order by `id` (buffer number or pid).
+---@param items table[]
+local function sort_by_text(items)
+    table.sort(items, function(a, b)
+        local at, bt = a.text:lower(), b.text:lower()
+        if at ~= bt then return at < bt end
+        return (a.id or 0) < (b.id or 0)
+    end)
+end
+
+-- Puts the cursor on the most recently used item that isn't the current one
+-- (item.recent: higher is more recent; ties go to the higher item.id).
+---@param picker snacks.Picker
+local function select_recent(picker)
+    local best
+    for _, item in ipairs(picker:items()) do
+        if not item.current and item.recent and (not best or item.recent > best.recent
+            or (item.recent == best.recent and (item.id or 0) > (best.id or 0))) then
+            best = item
+        end
+    end
+    if best then
+        picker.list:view(picker.list:idx2row(best.idx))
+    end
+end
+
+-- turns off the buffers source's close keys
+local no_bufdelete_keys = {
+    input = { keys = { ["<c-x>"] = false } },
+    list = { keys = { ["dd"] = false } },
+}
+
+-- snacks' buffers picker limited to file buffers (no terminals)
+local function snacks_buffers()
+    local current = vim.api.nvim_get_current_buf()
+    snacks.picker.buffers({
+        filter = { filter = function(item) return item.buftype ~= "terminal" end },
+        win = no_bufdelete_keys,
+        transform = function(item)
+            item.current = item.buf == current
+            item.recent, item.id = item.info.lastused, item.buf
+        end,
+        format = function(item, picker)
+            local ret = snacks.picker.format.buffer(item, picker)
+            if item.current then
+                ret[#ret + 1] = { " current", "Comment" }
+            end
+            return ret
+        end,
+        on_show = select_recent,
+    })
+end
+
+-- snacks' buffers picker limited to terminals: shows name and buffer number
+local function snacks_terminals()
+    local current = vim.api.nvim_get_current_buf()
+    local terminals = {}
+    snacks.picker.buffers({
+        title = "Terminals",
+        layout = { preview = false },
+        win = no_bufdelete_keys,
+        filter = { filter = function(item) return item.buftype == "terminal" end },
+        finder = function(opts, ctx)
+            terminals = {}
+            for _, b in ipairs(servers.buffers()) do
+                if b.terminal then terminals[b.buf] = b end
+            end
+            return require("snacks.picker.source.buffers").buffers(opts, ctx)
+        end,
+        transform = function(item)
+            local t = terminals[item.buf]
+            if not t then return false end
+            item.term = t
+            item.current = item.buf == current
+            item.recent, item.id = item.info.lastused, item.buf
+            item.text = t.title .. " " .. item.buf .. (t.waiting and " waiting" or "")
+            item.pos = { last_line(item.buf), 0 }
+        end,
+        format = function(item)
+            return {
+                { item.term.title, item.term.running and "Normal" or "Comment" },
+                { " " .. item.buf, "SnacksPickerBufNr" },
+                { item.current and " current" or "", "Comment" },
+                { item.term.waiting and " waiting" or "", "WarningMsg" },
+            }
+        end,
+        on_show = select_recent,
+    })
+end
+
+---@param path string
+local function dir_chunks(path)
+    path = vim.fn.fnamemodify(path, ":~")
+    local base = vim.fs.basename(path)
+    return { { path:sub(1, #path - #base), "Comment" }, { base, "Directory" } }
+end
+
+---@param addr string
+local function connect(addr)
+    vim.schedule(function() vim.cmd.connect(vim.fn.fnameescape(addr)) end)
+end
+
+local function snacks_nvim_instances()
+    local cwd = servers.realpath(vim.fn.getcwd(-1, -1))
+    local items = { {
+        text = vim.fn.fnamemodify(cwd, ":~"),
+        file = cwd,
+        id = vim.fn.getpid(),
+        current = true,
+        recent = vim.v.useractive,
+        quits = servers.quits_on_close(vim.api.nvim_list_chans()),
+    } }
+    for _, s in ipairs(servers.list()) do
+        items[#items + 1] = {
+            text = vim.fn.fnamemodify(s.cwd, ":~"),
+            file = s.cwd,
+            id = s.pid,
+            addr = s.addr,
+            attached = s.uis > 0,
+            quits = s.quits,
+            recent = s.active,
+        }
+    end
+    -- most recently active first (the current instance is the one in use)
+    table.sort(items, function(a, b)
+        if a.recent ~= b.recent then return a.recent > b.recent end
+        return a.id > b.id
+    end)
+    snacks.picker({
+        title = "Nvim Instances",
+        items = items,
+        layout = { preview = false },
+        format = function(item)
+            local ret = dir_chunks(item.file)
+            if item.current then
+                ret[#ret + 1] = { " current", "Comment" }
+            end
+            if item.attached then
+                ret[#ret + 1] = { " attached", "Comment" }
+            end
+            if item.quits then
+                ret[#ret + 1] = { " quits on close", "Comment" }
+            end
+            return ret
+        end,
+        on_show = select_recent,
+        confirm = function(picker, item)
+            picker:close()
+            if item and not item.current then connect(item.addr) end
+        end,
+    })
+end
+
+-- Roots offer each immediate subdirectory; projects offer the directory itself.
+local project_roots = { "~/workplace", "~/Documents/repos" }
+local project_dirs = { "~/.local/share/nvim/site/pack", "~/.kiro/sessions" }
+
+-- Candidate project directories (realpaths).
+local function projects_list()
+    local dirs = {}
+    for _, root in ipairs(project_roots) do
+        root = vim.fn.expand(root)
+        if vim.fn.isdirectory(root) == 1 then
+            for name, type in vim.fs.dir(root) do
+                if type == "directory" and name:sub(1, 1) ~= "." then
+                    dirs[#dirs + 1] = servers.realpath(root .. "/" .. name)
+                end
+            end
+        end
+    end
+    for _, dir in ipairs(project_dirs) do
+        dir = vim.fn.expand(dir)
+        if vim.fn.isdirectory(dir) == 1 then
+            dirs[#dirs + 1] = servers.realpath(dir)
+        end
+    end
+    return dirs
+end
+
+local function snacks_nvim_projects()
+    local running = {}
+    for _, s in ipairs(servers.list()) do
+        running[s.cwd] = running[s.cwd] or s.addr
+    end
+    local current = servers.realpath(vim.fn.getcwd(-1, -1))
+    local items = {}
+    for _, dir in ipairs(projects_list()) do
+        items[#items + 1] = {
+            text = vim.fn.fnamemodify(dir, ":~"),
+            file = dir,
+            addr = running[dir],
+            current = dir == current,
+        }
+    end
+    sort_by_text(items)
+    snacks.picker({
+        title = "Nvim Projects",
+        items = items,
+        layout = { preview = false },
+        format = function(item) return dir_chunks(item.file) end,
+        confirm = function(picker, item)
+            picker:close()
+            if not item or item.current then return end
+            local addr = item.addr or servers.start(item.file)
+            if not addr then
+                vim.notify("nvim: failed to start an instance in " .. item.file, vim.log.levels.ERROR)
+                return
+            end
+            connect(addr)
+        end,
+    })
+end
+
 return {
-    markdown_toc = snacks_markdown_toc,
+    toc = snacks_toc,
     git_diff = snacks_git_diff,
+    buffers = snacks_buffers,
+    terminals = snacks_terminals,
+    nvim_instances = snacks_nvim_instances,
+    nvim_projects = snacks_nvim_projects,
 }
